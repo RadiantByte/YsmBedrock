@@ -747,6 +747,10 @@ unsigned NativeModelRelay::handDrawMask(Actor const& actor, bool offhand, bool n
     auto peer = impl->peer(&actor);
     return peer && peer->skin.isActive() ? peer->animation.handDrawMask(actor, offhand, nativeUi) : 1u;
 }
+int NativeModelRelay::usingHand(Actor const& actor) const {
+    auto peer = impl->peer(&actor);
+    return peer && peer->skin.isActive() ? peer->animation.usingHand(actor) : -1;
+}
 bool NativeModelRelay::drivesLanceCharge(Actor const& actor) const {
     auto peer = impl->peer(&actor);
     return peer && peer->skin.isActive() && peer->animation.drivesLanceCharge(actor);

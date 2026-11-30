@@ -25,6 +25,7 @@ public:
     bool showsForms() const;
     void beginFrame();
     void retireLibraryPreview();
+    bool ownsMenuPointer(IClientInstance const& client) const;
     bool suppressMouseCapture(IClientInstance const& client);
     void maintainMouse(IClientInstance& client);
     void render(MinecraftUIRenderContext& context, AnimationRuntime const& animation);

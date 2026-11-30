@@ -208,10 +208,26 @@ struct NativeYsmUi::Impl {
     std::weak_ptr<mce::TextureGroup> textGroup;
     std::unique_ptr<ResourceLocation> textLocation;
     std::shared_ptr<BedrockTextureData const> textTexture;
+    std::weak_ptr<mce::TextureGroup> previousTextGroup;
+    std::unique_ptr<ResourceLocation> previousTextLocation;
+    std::shared_ptr<BedrockTextureData const> previousTextTexture;
     float textDensity=1;
+    void releasePreviousTextTexture() {
+        previousTextTexture.reset();
+        if (previousTextLocation) if (auto owner=previousTextGroup.lock()) owner->unloadTexture(*previousTextLocation,false);
+        previousTextLocation.reset();
+        previousTextGroup.reset();
+    }
+    void retireTextTexture() {
+        releasePreviousTextTexture();
+        previousTextLocation=std::move(textLocation);
+        previousTextTexture=std::move(textTexture);
+        previousTextGroup=std::move(textGroup);
+    }
     void clearTextTexture() {
-        textTexture.reset();if(textLocation)if(auto owner=textGroup.lock())owner->unloadTexture(*textLocation,false);
-        textLocation.reset();textGroup.reset();textKey=0;
+        retireTextTexture();
+        releasePreviousTextTexture();
+        textKey=0;
     }
     void clearTexture() {
         menuFrame.reset();nativePreview.reset();
@@ -341,6 +357,7 @@ bool NativeYsmUi::showsForms() const {
     std::scoped_lock lock(impl->mutex);
     return impl->ui.currentPage() == YsmUi::Page::Forms;
 }
+bool NativeYsmUi::ownsMenuPointer(IClientInstance const& client) const { return impl->mouseCapture.owns(&client); }
 bool NativeYsmUi::suppressMouseCapture(IClientInstance const& client){return impl->mouseCapture.suppress(&client);}
 void NativeYsmUi::maintainMouse(IClientInstance& client) {
     NativeMenuTouch::retireIfIdle();
@@ -532,18 +549,22 @@ void NativeYsmUi::render(MinecraftUIRenderContext& context, AnimationRuntime con
                 image.resizeImageBytesToFitImageDescription();std::memcpy(image.mImageBytes.data(),atlas.image.rgba.data(),atlas.image.rgba.size());image.mAlphaUsage=mce::AlphaUsage::Transparent;
                 return cg::ImageBuffer(std::move(image));
             };
-            if (!(impl->textLocation && impl->textTexture && impl->textGroup.lock()==group &&
-                impl->textAtlas.image.width==atlas.image.width && impl->textAtlas.image.height==atlas.image.height &&
-                group->updateTextureInPlace(*impl->textLocation,makeImage()))) {
-                auto location=std::make_unique<ResourceLocation>(Core::PathView("textures/ysm_ui/type_"+std::to_string(++impl->imageId)));
-                auto texture=group->uploadTexture(*location,makeImage()).mBedrockTextureData;
-                impl->clearTextTexture();impl->textTexture=texture;impl->textLocation=std::move(location);impl->textGroup=group;
+            // Queued UI frames retain their own UV rectangles. Repacking new
+            // labels into a texture those frames still reference shows unrelated glyphs.
+            auto location=std::make_unique<ResourceLocation>(Core::PathView("textures/ysm_ui/type_"+std::to_string(++impl->imageId)));
+            auto texture=group->uploadTexture(*location,makeImage()).mBedrockTextureData;
+            if (texture && texture->mIsMissingTexture==IsMissingTexture::No) {
+                impl->retireTextTexture();
+                impl->textTexture=std::move(texture);impl->textLocation=std::move(location);impl->textGroup=group;
+                std::vector<unsigned char>().swap(atlas.image.rgba);
+                impl->textAtlas=std::move(atlas);impl->textKey=textKey;
+            } else {
+                group->unloadTexture(*location,false);
+                impl->lastSceneRevision=0;
             }
-            std::vector<unsigned char>().swap(atlas.image.rgba);
-            impl->textAtlas=std::move(atlas);impl->textKey=textKey;
         }
     }
-    if(hasText && impl->textTexture) {
+    if(hasText && impl->textTexture && impl->textKey==textKey && impl->textGroup.lock()==client.getTextureGroup()) {
         for(auto const& q:impl->textAtlas.quads)context.drawImage(*impl->textTexture->mClientTexture,{q.rect.x,q.rect.y},{q.rect.w,q.rect.h},{q.uv[0],q.uv[1]},{q.uv[2],q.uv[3]},false);
         context.flushImages(mce::Color(255,255,255),1.f,HashedString("ui_textured_and_glcolor"));
     }

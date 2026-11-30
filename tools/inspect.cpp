@@ -195,6 +195,7 @@ static ysm::EntityQueryInput entityInput(ysm::Json const& source) {
     result.tick = source.value("tick", std::int64_t{});
     result.uuidLeast = source.value("uuid_least", std::int64_t{});
     if (source.contains("position_sample_ticks")) result.positionSampleTicks = source.at("position_sample_ticks").get<double>();
+    if (source.contains("vertical_tick_displacement")) result.verticalTickDisplacement = source.at("vertical_tick_displacement").get<double>();
     result.renderTicks = source.value("render_ticks", static_cast<double>(result.tick) + source.value("partial_tick", 0.0));
     result.rainLevel = source.value("rain_level", 0.0);
     result.thunderLevel = source.value("thunder_level", 0.0);
@@ -1283,6 +1284,39 @@ int wmain(int argc, wchar_t** argv) {
                 return glm::make_mat4(input.get<std::array<float,16>>().data());
             };
             for (auto const& test : cases) {
+                if (test.contains("ordinary")) {
+                    auto kind = ysm::ordinaryHandModel(test.at("ordinary").get<std::string>(), test.value("block", false));
+                    if (kind == ysm::OrdinaryHandModel::None) results.push_back(nullptr);
+                    else {
+                        auto pose = ysm::ordinaryItemAtGrip(matrix(test.at("target")), kind, test.value("left", false));
+                        results.push_back(std::vector<float>(glm::value_ptr(pose), glm::value_ptr(pose) + 16));
+                    }
+                    continue;
+                }
+                if (test.contains("sprite")) {
+                    auto const& mesh = test.at("sprite");
+                    auto channel = [&](char const* key) { return glm::make_vec3(mesh.at(key).get<std::array<float,3>>().data()); };
+                    auto dimensions = glm::make_vec2(mesh.at("dimensions").get<std::array<float,2>>().data());
+                    auto basis = ysm::nativeSpriteBasis(channel("position"), channel("rotation"), channel("scale"),
+                        channel("pivot"), dimensions);
+                    auto pose = ysm::rangedSpriteAtGrip(matrix(test.at("target")), test.value("bow", false),
+                        test.value("left", false)) * glm::affineInverse(basis);
+                    results.push_back(std::vector<float>(glm::value_ptr(pose), glm::value_ptr(pose) + 16));
+                    continue;
+                }
+                if (test.contains("trident")) {
+                    auto item = ysm::tridentAtGrip(matrix(test.at("target")), test.value("left", false), test.at("trident").get<bool>());
+                    results.push_back(std::vector<float>(glm::value_ptr(item), glm::value_ptr(item) + 16));
+                    continue;
+                }
+                if (test.contains("spyglass_channels")) {
+                    auto const& local = test.at("spyglass_channels");
+                    auto channel = [&](char const* key) { return glm::make_vec3(local.at(key).get<std::array<float,3>>().data()); };
+                    auto parent = ysm::spyglassSlotParent(matrix(test.at("target")), channel("position"), channel("rotation"), channel("scale"));
+                    if (parent) results.push_back(std::vector<float>(glm::value_ptr(*parent), glm::value_ptr(*parent) + 16));
+                    else results.push_back(nullptr);
+                    continue;
+                }
                 if (!ysm::usesEquipmentSlotBone(test.at("binding").get<std::string>())) {
                     results.push_back(nullptr);
                     continue;

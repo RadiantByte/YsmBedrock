@@ -37,6 +37,8 @@
 #include "NativePbrDrawProbe.h"
 #include "AnimationRuntime.h"
 #include "NativeRenderBindings.h"
+#include "HandSlotBinding.h"
+#include "mc/world/actor/animation/BoneOrientation.h"
 #include "NativeReplacedResources.h"
 #include "ll/api/event/world/ServerLevelTickEvent.h"
 #include "mc/world/Minecraft.h"
@@ -94,6 +96,7 @@
 #include <fstream>
 #include <optional>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <future>
 #include <cstdint>
@@ -101,14 +104,52 @@
 
 namespace ysm {
 static void installHooks();
+static void prepareMenuScreenQuery(IClientInstance& client);
 static void removeHooks();
  
  
 struct ActorDrawScope {
-    static inline thread_local Actor const* current = nullptr;
-    Actor const* previous;
-    explicit ActorDrawScope(Actor const* actor) : previous(std::exchange(current, actor)) {}
-    ~ActorDrawScope() { current = previous; }
+    static inline thread_local ActorDrawScope* frame = nullptr;
+    ActorDrawScope* parent;
+    ActorRenderData& data;
+    std::array<std::optional<HeldItemBoneScope>, 2> ordinaryGrips;
+    struct ItemPose { Item const* item; OrdinaryHandModel kind; glm::mat4 world; };
+    std::array<std::optional<ItemPose>, 2> itemPoses;
+    static inline thread_local ItemPose const* renderingItem = nullptr;
+    explicit ActorDrawScope(ActorRenderData& data) : parent(std::exchange(frame, this)), data(data) {}
+    ~ActorDrawScope() { frame = parent; }
+
+    // The native ordinary-item layer runs separately from attachable drawing.
+    // Keep its primary grip mapped until this actor's render call returns.
+    static void retainOrdinaryGrip(RenderParams& params, Actor& actor, AttachableSlotIndex slot, unsigned mask, ItemStack const& item) {
+        auto* root = params.mRootAnimationComponent ? params.mRootAnimationComponent : params.mAnimationComponent;
+        if (!frame || frame->data.mActor != &actor || root != &static_cast<AnimationComponent&>(frame->data.mAnimationComponent)) return;
+        bool left = slot == AttachableSlotIndex::OffhandItem;
+        if (!left && slot != AttachableSlotIndex::CarriedItem) return;
+        auto& retained = frame->ordinaryGrips[left];
+        retained.reset();
+        auto& pose = frame->itemPoses[left];
+        pose.reset();
+        if (!std::has_single_bit(mask)) return;
+        auto const* hand = left ? "leftitem" : "rightitem";
+        if (mask > 1) {
+            auto copy = 1u + static_cast<unsigned>(std::countr_zero(mask));
+            retained.emplace(params, hand, copy, false);
+            if (!retained->bound()) return;
+        }
+        if (!item.mItem || !params.mBaseActorRenderContext || frame->data.mIsInUI) return;
+        auto kind = ordinaryHandModel(item.mItem->mFullName->getString(), item.mBlock != nullptr);
+        if (kind == OrdinaryHandModel::None) return;
+        for (auto const& [_, bones] : *root->mBoneOrientations) {
+            if (!std::ranges::any_of(bones, [](auto const& b) { return b.mName->getString().starts_with("__ysm_body_"); })) continue;
+            auto grip = std::ranges::find_if(bones, [hand](auto const& b) { return b.mName->getString() == hand; });
+            if (grip == bones.end()) continue;
+            auto& screen = static_cast<ScreenContext&>(params.mBaseActorRenderContext->mScreenContext);
+            auto const& world = *static_cast<mce::Camera&>(screen.camera).worldMatrixStack->top()._m;
+            pose = ItemPose{item.mItem.get(), kind, ordinaryItemAtGrip(world * *grip->mMatrix->_m, kind, left)};
+            break;
+        }
+    }
 };
  
  
@@ -573,6 +614,7 @@ public:
             if (auto* owner = context.mClientInstance.getLocalPlayer()) animation.capturePreHandAngles(*owner, context.mFrameAlpha);
         if (lastPlayer && uiSettings.value("disable_self_hands", false)) runtime.vanillaHands(*lastPlayer, draw); else draw();
     }
+    bool ownsMenuPointer(IClientInstance const& client) const { return ui.ownsMenuPointer(client); }
     bool suppressMenuMouseCapture(IClientInstance const& client) { return ui.suppressMouseCapture(client); }
     void geometryStatus(ClientSkin const& skin, SerializedSkinRef const& serialized) {
         Json report = {{"initialized", skin.mInitialized}, {"loading", skin.mIsLoadingGeometry},
@@ -613,10 +655,11 @@ public:
     }
     std::span<BoneVisual const> boneVisuals(SkinnedMesh const& mesh, RenderController const* controller,
         std::span<BoneVisual> local, std::vector<BoneVisual>& overflow) {
-        if (ActorDrawScope::current && animation.rendersPlayer(*ActorDrawScope::current))
-            return animation.boneVisuals(mesh, controller, local, overflow, ActorDrawScope::current);
-        if (ActorDrawScope::current && relay.rendersPlayer(*ActorDrawScope::current))
-            return relay.visuals(mesh, controller, local, overflow, ActorDrawScope::current);
+        Actor const* owner = ActorDrawScope::frame ? static_cast<Actor*>(ActorDrawScope::frame->data.mActor) : nullptr;
+        if (owner && animation.rendersPlayer(*owner))
+            return animation.boneVisuals(mesh, controller, local, overflow, owner);
+        if (owner && relay.rendersPlayer(*owner))
+            return relay.visuals(mesh, controller, local, overflow, owner);
         if (targetRenderingEnabled) {
             auto target = targetResources.visuals(mesh, controller, local, overflow);
             if (!target.empty()) return target;
@@ -632,11 +675,15 @@ public:
                 && targetResources.hasActiveTarget(*actor.getVehicle()))));
     }
     unsigned handDrawMask(Actor const& actor, AttachableSlotIndex slot, bool nativeUi) const {
-        if (!actor.isPlayer() || FirstPersonRenderScope::isActive()) return 1;
+        if (!actor.isPlayer()) return 1;
         if (slot != AttachableSlotIndex::CarriedItem && slot != AttachableSlotIndex::OffhandItem) return 1;
         bool offhand = slot == AttachableSlotIndex::OffhandItem;
         if (runtime.isActive() && animation.rendersPlayer(actor)) return animation.handDrawMask(actor, offhand, nativeUi);
         return relay.handDrawMask(actor, offhand, nativeUi);
+    }
+    int usingHand(Actor const& actor) const {
+        if (runtime.isActive() && animation.rendersPlayer(actor)) return animation.usingHand(actor);
+        return relay.usingHand(actor);
     }
     bool drivesLanceCharge(Actor const& actor) const {
         if (runtime.isActive() && animation.rendersPlayer(actor)) return animation.drivesLanceCharge(actor);
@@ -1005,6 +1052,7 @@ public:
         }
     }
     void tick(IClientInstance& client) {
+        prepareMenuScreenQuery(client);
         if(settingsSaveAt && std::chrono::steady_clock::now()>=*settingsSaveAt)saveUiSettings();
         setGameLanguage(client.getOptions().getLanguage());
         auto* player = client.getLocalPlayer();
@@ -1399,6 +1447,39 @@ LL_TYPE_INSTANCE_HOOK(PrepareGeometryHook, ll::memory::HookPriority::Normal, Ren
     if (geometry) Mod::getInstance().prepareGeometry(*this, geometry, params);
     return geometry;
 }
+// The engine chooses the ordinary item layer independently of attachables.
+LL_TYPE_INSTANCE_HOOK(OrdinaryItemHook, ll::memory::HookPriority::Normal, ItemInHandRenderer,
+    &ItemInHandRenderer::renderItem, void, BaseActorRenderContext& context, Actor& actor, ItemStack const& item,
+    bool fromJson, ItemContextFlags flags, bool asIs, bool mainHand) {
+    struct Restore {
+        ActorDrawScope::ItemPose const* previous;
+        ~Restore() { ActorDrawScope::renderingItem = previous; }
+    } restore{std::exchange(ActorDrawScope::renderingItem, nullptr)};
+    std::optional<ActorDrawScope::ItemPose> current;
+    auto* frame = ActorDrawScope::frame;
+    auto bits = static_cast<unsigned>(flags);
+    constexpr auto inWorldHand = static_cast<unsigned>(ItemContextFlags::WorldPass) | static_cast<unsigned>(ItemContextFlags::InHand);
+    constexpr auto excluded = static_cast<unsigned>(ItemContextFlags::FirstPersonPass) | static_cast<unsigned>(ItemContextFlags::UIPass);
+    if (!fromJson && !asIs && frame && frame->data.mActor == &actor && (bits & inWorldHand) == inWorldHand && !(bits & excluded)) {
+        auto const& pose = frame->itemPoses[mainHand ? 0 : 1];
+        if (pose && pose->item == item.mItem.get()) {
+            // Nested setup can refresh the frame's slot before this draw ends.
+            current = *pose;
+            ActorDrawScope::renderingItem = &*current;
+        }
+    }
+    origin(context, actor, item, fromJson, flags, asIs, mainHand);
+}
+LL_TYPE_INSTANCE_HOOK(OrdinaryTransformHook, ll::memory::HookPriority::Normal, ItemInHandRenderer,
+    &ItemInHandRenderer::_applyDefaultItemTransforms, void, MatrixStack::MatrixStackRef& world,
+    ItemStack const& item, bool inHand, BlockType const* block, BlockShape shape, ItemRenderCall const* call,
+    float heldScale, bool fromJson) {
+    origin(world, item, inHand, block, shape, call, heldScale, fromJson);
+    auto const* pose = ActorDrawScope::renderingItem;
+    if (!pose || pose->item != item.mItem.get() || !inHand || fromJson || heldScale != 1.f) return;
+    if (pose->kind == OrdinaryHandModel::Block && (!block || shape != BlockShape::Block)) return;
+    *world.mat->_m = pose->world;
+}
 LL_TYPE_INSTANCE_HOOK(FirstPersonHook, ll::memory::HookPriority::Normal, ItemInHandRenderer,
     &ItemInHandRenderer::renderFirstPerson, void, BaseActorRenderContext& context, Matrix const& projection, ItemContextFlags flags) {
     auto bits = static_cast<unsigned>(flags);
@@ -1412,6 +1493,27 @@ LL_TYPE_INSTANCE_HOOK(FirstPersonHook, ll::memory::HookPriority::Normal, ItemInH
     FirstPersonRenderScope scope;
     Mod::getInstance().renderFirstPerson(context, [&] { origin(context, projection, flags); });
     Mod::getInstance().reportFirstPersonPass(true);
+}
+// The overlay draws on hud_screen. Cursor managers query this predicate before
+// constraining the hardware pointer, independently of the game's grabMouse call.
+static uintptr_t menuScreenQueryAddress = 0;
+static bool menuQueryAttempted = false;
+static bool menuQueryInstalled = false;
+LL_TYPE_INSTANCE_HOOK(MenuWorldInputHook, ll::memory::HookPriority::Normal, IClientInstance,
+    menuScreenQueryAddress, bool) {
+    return !Mod::getInstance().ownsMenuPointer(*this) && origin();
+}
+static void prepareMenuScreenQuery(IClientInstance& client) {
+    if (menuQueryAttempted) return;
+    menuQueryAttempted = true;
+    // The client SDK declares the virtual method but ships no direct import.
+    // Resolve its named slot against a live client once per mod enable.
+    if (auto slot = ll::memory::getVtableIndex(&IClientInstance::isInWorldAndNotShowingAnyMenuScreens)) {
+        menuScreenQueryAddress = (*reinterpret_cast<uintptr_t const* const*>(&client))[*slot];
+        menuQueryInstalled = menuScreenQueryAddress && MenuWorldInputHook::hook() == 0;
+    }
+    if (!menuQueryInstalled)
+        ll::mod::NativeMod::current()->getLogger().warn("Menu screen query unavailable; using game mouse capture fallback");
 }
 LL_TYPE_INSTANCE_HOOK(MenuMouseCaptureHook, ll::memory::HookPriority::Normal, ClientInstance,
     &ClientInstance::$grabMouse, void) {
@@ -1515,7 +1617,7 @@ static auto const TargetTridentDrawSignature = ll::memory::Signature::parse(
     "0F 29 BD 10 01 00 00 0F 29 B5 00 01 00 00 48 C7 85 F8 00 00 00 FE FF FF FF 48 89 95 A8 00 00 00 4D 8B 38");
 LL_TYPE_INSTANCE_HOOK(TargetDataDrawHook, ll::memory::HookPriority::Normal, ActorRenderer,
     TargetDataDrawSignature.view(), void, BaseActorRenderContext& context, ActorRenderData& data) {
-    ActorDrawScope drawOwner(data.mActor);
+    ActorDrawScope drawOwner(data);
     if (data.mActor && !data.mIsInUI &&
         Mod::getInstance().drawPassenger(*data.mActor, context, [&] { origin(context, data); })) return;
     if (Mod::getInstance().drawParrot(context, data, [&] { origin(context, data); })) return;
@@ -1558,32 +1660,57 @@ LL_TYPE_INSTANCE_HOOK(UiContextDestroyHook, ll::memory::HookPriority::Normal, Mi
     UiRenderContextTracker::leave(this);
     origin();
 }
-LL_TYPE_INSTANCE_HOOK(SetupAttachableHook, ll::memory::HookPriority::Normal, DataDrivenModel,
-    &DataDrivenModel::setupAttachable, void, ItemStack const& item, AttachableSlotIndex const& slot, RenderParams& params, Actor& actor) {
-    auto mask = Mod::getInstance().handDrawMask(actor, slot, params.mActorRenderData && params.mActorRenderData->mIsInUI);
+bool usingEquipmentSlot(Actor const& actor, AttachableSlotIndex slot, RenderParams const& params) {
+    return !(params.mActorRenderData && params.mActorRenderData->mIsInUI)
+        && Mod::getInstance().usingHand(actor) == (slot == AttachableSlotIndex::OffhandItem ? 1 : 0);
+}
+static unsigned equipmentMask(Actor const& actor, AttachableSlotIndex slot, RenderParams const& params, bool firstPerson) {
+    return firstPerson ? 1u : Mod::getInstance().handDrawMask(actor, slot, params.mActorRenderData && params.mActorRenderData->mIsInUI);
+}
+static void prepareEquipmentGrip(ItemStack const& item, AttachableSlotIndex slot, RenderParams& params,
+                                 Actor& actor, bool firstPerson, auto&& nativeSetup) {
+    firstPerson = firstPersonEquipmentPass(params, firstPerson);
+    auto mask = equipmentMask(actor, slot, params, firstPerson);
     auto copy = defaultAttachableGrip(actor, slot, mask);
     auto hand = slot == AttachableSlotIndex::OffhandItem ? "leftitem" : "rightitem";
-    HeldItemBoneScope items(params, hand, copy);
-    origin(item, slot, params, actor);
-    bindAttachableParent(params, slot, item, actor, copy);
+    {
+        HeldItemBoneScope items(params, hand, copy, firstPerson);
+        nativeSetup();
+        bindAttachableParent(params, slot, item, actor, copy, firstPerson);
+    }
+    if (!firstPerson && actor.isPlayer()) ActorDrawScope::retainOrdinaryGrip(params, actor, slot, mask, item);
+}
+LL_TYPE_INSTANCE_HOOK(SetupAttachableHook, ll::memory::HookPriority::Normal, DataDrivenModel,
+    &DataDrivenModel::setupAttachable, void, ItemStack const& item, AttachableSlotIndex const& slot, RenderParams& params, Actor& actor) {
+    prepareEquipmentGrip(item, slot, params, actor, FirstPersonRenderScope::isActive(), [&]{ origin(item, slot, params, actor); });
+}
+// Added to the symbol data in 26.60.10. Older clients still use the outer setup.
+static constexpr ll::memory::SymbolView nativeEquipmentSetup(
+    "?setupAttachableNoChecks@DataDrivenModel@@QEAAXAEBVItemStack@@AEBW4AttachableSlotIndex@@AEAVRenderParams@@AEAVActor@@_N4@Z");
+LL_TYPE_INSTANCE_HOOK(NativeEquipmentSetupHook, ll::memory::HookPriority::Normal, DataDrivenModel,
+    nativeEquipmentSetup, void, ItemStack const& item, AttachableSlotIndex const& slot, RenderParams& params,
+    Actor& actor, bool firstPerson, bool runParentSetup) {
+    prepareEquipmentGrip(item, slot, params, actor, firstPerson,
+        [&]{ origin(item, slot, params, actor, firstPerson, runParentSetup); });
 }
 LL_TYPE_INSTANCE_HOOK(RenderAttachableNoChecksHook, ll::memory::HookPriority::Normal, DataDrivenModel,
     &DataDrivenModel::renderAttachableNoChecks, void, ItemStack const& item, AttachableSlotIndex const& slot, RenderParams& params, Actor& actor) {
-    auto mask = Mod::getInstance().handDrawMask(actor, slot, params.mActorRenderData && params.mActorRenderData->mIsInUI);
+    bool firstPerson = firstPersonEquipmentPass(params, FirstPersonRenderScope::isActive());
+    auto mask = equipmentMask(actor, slot, params, firstPerson);
     if (!mask) return;
-    HeldItemBoneScope items(params);
-    bool ysmCharge = slot == AttachableSlotIndex::CarriedItem && !FirstPersonRenderScope::isActive()
+    HeldItemBoneScope items(params, {}, 0, firstPerson);
+    bool ysmCharge = slot == AttachableSlotIndex::CarriedItem && !firstPerson
         && !(params.mActorRenderData && params.mActorRenderData->mIsInUI) && Mod::getInstance().drivesLanceCharge(actor);
     auto draw = [&] { origin(item, slot, params, actor); };
-    auto drawGrip = [&](unsigned copy) { drawAtAttachableGrip(params, slot, item, actor, copy, ysmCharge, draw); };
+    auto drawGrip = [&](unsigned copy) { drawAtAttachableGrip(params, slot, item, actor, copy, firstPerson, ysmCharge, draw); };
     if (mask & 1u) drawGrip(0);
     auto hand = slot == AttachableSlotIndex::OffhandItem ? "leftitem" : "rightitem";
     for (unsigned copy = 2; mask > 1 && copy <= 8; ++copy) {
         if ((mask & (1u << (copy - 1))) == 0) continue;
-        HeldItemBoneScope copyPose(params, hand, copy);
+        HeldItemBoneScope copyPose(params, hand, copy, firstPerson);
         if (copyPose.bound()) drawGrip(copy);
     }
-    if (mask > 1 || ysmCharge) bindAttachableParent(params, slot, item, actor, defaultAttachableGrip(actor, slot, mask));
+    if (mask > 1 || ysmCharge) bindAttachableParent(params, slot, item, actor, defaultAttachableGrip(actor, slot, mask), firstPerson);
 }
 LL_TYPE_INSTANCE_HOOK(BoneVisualMeshHook, ll::memory::HookPriority::Normal, SkinnedMesh,
     &SkinnedMesh::draw, void, ScreenContext& screen, dragon::RenderMetadata const& metadata,
@@ -1655,10 +1782,12 @@ LL_TYPE_INSTANCE_HOOK(ArrowDamageHook, ll::memory::HookPriority::Normal, Mob,
     origin(source, damage, settings);
 }
 using ArrowDamageHooks = ll::memory::HookRegistrar<ArrowDamageHook>;
-using Hooks = ll::memory::HookRegistrar<ClientSkinTickHook, ClientSkinFrameHook, SkinGeometryHook, SkinTextureHook, EarlyResourceTextureHook, PrepareGeometryHook, FirstPersonHook, PrepareAnimationHook, BoneVisualMeshHook,
-    SetupAttachableHook, RenderAttachableNoChecksHook, NativeGlideRotationHook, TargetRendererRouteHook, PassengerSeatHook,
+using Hooks = ll::memory::HookRegistrar<ClientSkinTickHook, ClientSkinFrameHook, SkinGeometryHook, SkinTextureHook, EarlyResourceTextureHook, PrepareGeometryHook, OrdinaryItemHook, OrdinaryTransformHook, FirstPersonHook, PrepareAnimationHook, BoneVisualMeshHook,
+    RenderAttachableNoChecksHook, NativeGlideRotationHook, TargetRendererRouteHook, PassengerSeatHook,
     InitialWeatherHook, WeatherEventHook, UiContextCreateHook, UiContextDestroyHook, MenuMouseCaptureHook>;
 static std::unique_ptr<Hooks> hooks;
+static bool usesNativeEquipmentSetup = false;
+static std::unique_ptr<ll::memory::HookRegistrar<SetupAttachableHook>> legacyEquipmentSetup;
 static std::unique_ptr<SurfaceHooks> surfaceHooks;
 static std::unique_ptr<TargetDataDrawHooks> targetDataDrawHooks;
 static std::unique_ptr<TargetBoatDrawHooks> targetBoatDrawHooks;
@@ -1670,6 +1799,9 @@ static std::unique_ptr<EntityStorageHooks> entityStorageHooks;
 static std::unique_ptr<ArrowDamageHooks> arrowDamageHooks;
 static void installHooks() {
     hooks = std::make_unique<Hooks>();
+    usesNativeEquipmentSetup = nativeEquipmentSetup.resolve(true) && NativeEquipmentSetupHook::hook() == 0;
+    if (!usesNativeEquipmentSetup) legacyEquipmentSetup = std::make_unique<ll::memory::HookRegistrar<SetupAttachableHook>>();
+    ll::mod::NativeMod::current()->getLogger().info("Equipment grip setup: {}", usesNativeEquipmentSetup ? "native perspective" : "legacy");
     entityStorageHooks = std::make_unique<EntityStorageHooks>();
      
     if (TargetDataDrawSignature.view().resolve(true)) targetDataDrawHooks = std::make_unique<TargetDataDrawHooks>();
@@ -1692,6 +1824,13 @@ static void installHooks() {
     if (supported) surfaceHooks = std::make_unique<SurfaceHooks>();
 }
 static void removeHooks() {
+    if (menuQueryInstalled) MenuWorldInputHook::unhook();
+    menuQueryInstalled = menuQueryAttempted = false;
+    legacyEquipmentSetup.reset();
+    if (usesNativeEquipmentSetup) {
+        NativeEquipmentSetupHook::unhook();
+        usesNativeEquipmentSetup = false;
+    }
     entityStorageHooks.reset();
     arrowDamageHooks.reset();
     targetSpawnHooks.reset();

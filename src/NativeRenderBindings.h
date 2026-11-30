@@ -26,16 +26,18 @@ public:
     static void leave(void const* context);
     static bool isActive();
 };
+bool usingEquipmentSlot(Actor const& actor, AttachableSlotIndex slot, RenderParams const& params);
 unsigned defaultAttachableGrip(Actor const& actor, AttachableSlotIndex slot, unsigned mask);
+bool firstPersonEquipmentPass(RenderParams const& params, bool firstPerson);
 void bindAttachableParent(RenderParams& params, AttachableSlotIndex slot, ItemStack const& item, Actor const& actor,
-    unsigned primaryCopy = 0);
+    unsigned primaryCopy, bool firstPerson);
 void drawAtAttachableGrip(RenderParams& params, AttachableSlotIndex slot, ItemStack const& item, Actor const& actor,
-    unsigned copy, bool lanceCharge, std::function<void()> const& draw);
+    unsigned copy, bool firstPerson, bool lanceCharge, std::function<void()> const& draw);
 class HeldItemBoneScope {
     struct Impl;
     std::unique_ptr<Impl> impl;
 public:
-    explicit HeldItemBoneScope(RenderParams& params, std::string_view hand = {}, unsigned copy = 0);
+    HeldItemBoneScope(RenderParams& params, std::string_view hand, unsigned copy, bool firstPerson);
     bool bound() const;
     ~HeldItemBoneScope();
 };

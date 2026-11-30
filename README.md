@@ -15,27 +15,27 @@ YsmBedrock is an unofficial Windows client port of [Yes Steve Model](https://git
 ### Requirements
 
 - Windows x64 and Minecraft Bedrock Edition **1.26.60.05**.
-- [LeviLamina Client 26.60.9](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.9) is used for builds. The **0.29.45** preview installers support Client 26.60.7, 26.60.8, and 26.60.9.
+- [LeviLamina Client 26.60.10](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.10) is the build and test target for **YsmBedrock 0.29.46**. [Client API compatibility notes (Chinese)](docs/LeviLamina-26.60.10.md)
 
 ### Features
 
 - Import supported `.ysm` files, model ZIP archives, and model folders. The public installers include Wine Fox and Magical Wine Fox.
 - Preview and equip models, switch textures, manage favorites, and adjust model settings. Play custom actions from the emote wheel.
 - Sync models and appearances in friend rooms with the host's permission. Use the same YsmBedrock version on both sides.
-- The development branch adds English and Chinese interfaces that follow Minecraft's language. The interface falls back to English for other game languages. Model text uses author-provided translations where available, with built-in translations for common model and emote labels. Some custom labels may still appear in their original language.
-- The development branch also adds four menu themes (Midnight, Light, Forest, and Violet), sharper icons and text, cached UI layouts, and asynchronous model previews with adjustable quality and a frame-rate limit up to 60 FPS.
+- The English and Chinese interfaces follow Minecraft's language. The interface falls back to English for other game languages. Model text uses author-provided translations where available, with built-in translations for common model and emote labels. Some custom labels may still appear in their original language.
+- The menu supports four themes (Midnight, Light, Forest, and Violet), sharper icons and text, cached UI layouts, and asynchronous model previews with adjustable quality and a frame-rate limit up to 60 FPS.
 
 ### Installation and usage
 
-The current public preview is [0.29.45](https://github.com/XiaViolet/YsmBedrock/releases/tag/v0.29.45). See the [flight, emote, equipment and Arke verification notes](docs/0.29.45.md).
+Version **0.29.46** includes the third-person item alignment updates and a cursor compatibility fix for ChiyanMap. [0.29.46 verification notes (Chinese)](docs/0.29.46.md)
 
 1. Install LeviLamina Client in the matching Minecraft instance, then exit the game before importing the mod.
 2. In your launcher's **Mod Management → LeviLamina → Import Mod**, select the package for your launcher.
 
    | Launcher | Package |
    | --- | --- |
-   | LeviLauncher | [Download `.mcmod`](https://github.com/XiaViolet/YsmBedrock/releases/download/v0.29.45/YsmBedrock-0.29.45.mcmod) |
-   | BedrockBoot | [Download `.zip`](https://github.com/XiaViolet/YsmBedrock/releases/download/v0.29.45/YsmBedrock-0.29.45-BedrockBoot.zip) |
+   | LeviLauncher | [Download `.mcmod`](https://github.com/XiaViolet/YsmBedrock/releases/download/v0.29.46/YsmBedrock-0.29.46.mcmod) |
+   | BedrockBoot | [Download `.zip`](https://github.com/XiaViolet/YsmBedrock/releases/download/v0.29.46/YsmBedrock-0.29.46-BedrockBoot.zip) |
 
 3. Enter a world, press `Alt+Y` to open the model library, and select **Equip Model** after choosing a model.
 4. Press `Z` to open the emote wheel.
@@ -49,6 +49,8 @@ Install [xmake](https://xmake.io/), Visual Studio 2022 Build Tools with C++ and 
 ```
 
 The script builds the mod DLL and `ysm-inspect.exe`. To generate launcher archives, run [`tools/package.ps1`](tools/package.ps1) separately with the legacy v3 reader `YsmLegacyV3.dll` and both bundled model archives in place.
+
+Development packages use the build date in the filename and launcher description. The manifest retains the last approved release version. Use `-Release` only after the maintainer chooses the release number.
 
 ### Credits and documentation
 
@@ -70,27 +72,27 @@ YsmBedrock 是 [Yes Steve Model](https://github.com/YesSteveModel/YesSteveModel)
 ### 环境要求
 
 - Windows x64 和 Minecraft 基岩版 **1.26.60.05**。
-- 项目使用 [LeviLamina 客户端 26.60.9](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.9) 构建。**0.29.45** 预览版安装包支持客户端 26.60.7、26.60.8 和 26.60.9。
+- 项目使用 [LeviLamina 客户端 26.60.10](https://github.com/LiteLDev/LeviLamina/releases/tag/v26.60.10) 构建和测试 **YsmBedrock 0.29.46**。[客户端接口适配记录](docs/LeviLamina-26.60.10.md)
 
 ### 主要功能
 
 - 导入受支持的 `.ysm`、模型 ZIP 或模型文件夹。公开安装包内置酒狐和魔法酒狐。
 - 预览和穿戴模型、切换贴图、管理收藏并调整模型设置。通过动作转盘播放自定义动作。
 - 获得房主许可后，可以在好友房间同步模型和外观。联机双方请使用同一版 YsmBedrock。
-- 开发分支新增中英文界面，跟随 Minecraft 的语言设置。其他游戏语言下，界面默认使用英文。模型文本优先采用作者提供的翻译，常见的模型和动作标签有内置译文。部分自定义标签可能仍显示原文。
-- 开发分支还新增四套菜单主题（深蓝、浅色、森林和紫罗兰）、更清晰的图标和文字、界面布局缓存，以及可调画质、最高可设为 60 FPS 的异步模型预览。
+- 中英文界面跟随 Minecraft 的语言设置。其他游戏语言下，界面默认使用英文。模型文本优先采用作者提供的翻译，常见的模型和动作标签有内置译文。部分自定义标签可能仍显示原文。
+- 菜单支持四套主题（深蓝、浅色、森林和紫罗兰）、更清晰的图标和文字、界面布局缓存，以及可调画质、最高可设为 60 FPS 的异步模型预览。
 
 ### 安装与使用
 
-当前公开预览版为 [0.29.45](https://github.com/XiaViolet/YsmBedrock/releases/tag/v0.29.45)，详见[飞行、人偶、装备和 Arke 实测记录](docs/0.29.45.md)。
+**0.29.46** 收录了第三人称手持物挂点调整，并修复与 ChiyanMap 一同使用时菜单光标被锁定的问题。[0.29.46 实测记录](docs/0.29.46.md)
 
 1. 在对应的 Minecraft 实例中安装 LeviLamina 客户端版，退出游戏后再导入模组。
 2. 在启动器的「模组管理 → LeviLamina → 导入模组」选择对应安装包。
 
    | 启动器 | 安装包 |
    | --- | --- |
-   | LeviLauncher | [下载 `.mcmod`](https://github.com/XiaViolet/YsmBedrock/releases/download/v0.29.45/YsmBedrock-0.29.45.mcmod) |
-   | BedrockBoot | [下载 `.zip`](https://github.com/XiaViolet/YsmBedrock/releases/download/v0.29.45/YsmBedrock-0.29.45-BedrockBoot.zip) |
+   | LeviLauncher | [下载 `.mcmod`](https://github.com/XiaViolet/YsmBedrock/releases/download/v0.29.46/YsmBedrock-0.29.46.mcmod) |
+   | BedrockBoot | [下载 `.zip`](https://github.com/XiaViolet/YsmBedrock/releases/download/v0.29.46/YsmBedrock-0.29.46-BedrockBoot.zip) |
 
 3. 进入世界后按 `Alt+Y` 打开模型库，选中模型后点「穿戴此模型」。
 4. 按 `Z` 打开动作转盘。
@@ -104,6 +106,8 @@ YsmBedrock 是 [Yes Steve Model](https://github.com/YesSteveModel/YesSteveModel)
 ```
 
 该脚本会构建模组 DLL 和 `ysm-inspect.exe`。生成启动器安装包时，准备好旧版 v3 读取库 `YsmLegacyV3.dll` 和两个内置模型压缩包，再单独运行 [`tools/package.ps1`](tools/package.ps1)。
+
+开发包的文件名和启动器描述使用构建日期，清单沿用最近一次确定的正式版本号。维护者决定发布版本号后，再用 `-Release` 生成按版本号命名的发布包。
 
 ### 署名与文档
 

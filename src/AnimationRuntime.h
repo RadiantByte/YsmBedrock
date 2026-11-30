@@ -74,6 +74,7 @@ public:
     bool needsIndividualSurfaces(Actor const& actor) const;
     bool rendersPlayer(Actor const& actor) const;
     unsigned handDrawMask(Actor const& actor, bool offhand, bool nativeUi) const;
+    int usingHand(Actor const& actor) const;
     bool drivesLanceCharge(Actor const& actor) const;
     std::optional<glm::mat4> shoulderTransform(bool left, bool inventory = false) const;
     bool suppressNativeGlideRotation(Actor const& actor, bool firstPerson, std::array<float, 2> const& rotation);

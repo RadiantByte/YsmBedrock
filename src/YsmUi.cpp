@@ -51,7 +51,10 @@ ModelUiBindings::ModelUiBindings(Json const& descriptor) {
             if((binding.type!="checkbox"&&binding.type!="radio"&&binding.type!="range") || (value.empty()&&!actionOnly))
                 throw std::runtime_error("Invalid model UI form type or expression");
             binding.read=MolangProgram(actionOnly?"0":value);
-            binding.write=MolangProgram(actionOnly?"return;":"t.value=args;"+value+"=t.value;");
+            // Radio labels run their own actions. The selection can be an
+            // arbitrary read expression, including a constant.
+            if (binding.type != "radio")
+                binding.write=MolangProgram("t.value=args;"+value+"=t.value;");
             binding.min=form.value("min",0.0); binding.max=form.value("max",100.0); binding.step=form.value("step",1.0);
             if(!std::isfinite(binding.min)||!std::isfinite(binding.max)||!std::isfinite(binding.step)
                 ||binding.max<binding.min||binding.step<0) throw std::runtime_error("Invalid model UI range");
@@ -105,7 +108,7 @@ Json ModelUiBindings::observe(MolangContext const& context) const {
 bool ModelUiBindings::act(MolangContext& context,std::string const& route,double value,int label) const {
     auto found=forms.find(route); if(found==forms.end() || !std::isfinite(value) || context.observation)return false;
     auto const& form=found->second;
-    if(label>=0 && (form.type!="radio" || static_cast<std::size_t>(label)>=form.labels.size()))return false;
+    if ((form.type=="radio") != (label>=0) || (label>=0 && static_cast<std::size_t>(label)>=form.labels.size())) return false;
      
     MolangDeferredScope deferred(context,this); MolangActionScope actions(context,true);
     auto previous=context.localVariables.find("temp.value");
@@ -238,15 +241,18 @@ void YsmUi::activate(std::string const& id) {
     if(id=="reset_preview"){previewCamera={};return;}
     if(id=="rotate_left"){previewCamera.yaw-=15;return;}if(id=="rotate_right"){previewCamera.yaw+=15;return;}
     if(id=="zoom_in"){previewCamera.zoom=std::min(2.f,previewCamera.zoom+.1f);return;}if(id=="zoom_out"){previewCamera.zoom=std::max(.5f,previewCamera.zoom-.1f);return;}
-    if (id=="wheel_prev" || id=="wheel_next") {
+    if (id=="wheel_prev" || id=="wheel_next" || (page==Page::Roulette && (id=="prev" || id=="next"))) {
         auto& index=categories.back().second;
-        if (id=="wheel_next") ++index; else if (index) --index;
+        auto pages=std::max<std::size_t>(1,(wheelEntries().size()+7)/8);
+        auto next=id=="wheel_next" || id=="next" ? (index+1)%pages : index ? index-1 : 0;
+        if (index==next) return;
+        index=next;
         page=Page::Roulette;formButton.clear();focusId.clear();hits.clear();
         return;
     }
     if(id=="prev"||id=="next") {
         if(page==Page::Forms)radioPage=0;
-        auto* p=page==Page::Roulette?&categories.back().second:page==Page::Textures?&texturePage:page==Page::Forms?&formPage:page==Page::Info?&infoPage:page==Page::Preview?&previewPage:page==Page::Players?&playerPage:&listPage;
+        auto* p=page==Page::Textures?&texturePage:page==Page::Forms?&formPage:page==Page::Info?&infoPage:page==Page::Preview?&previewPage:page==Page::Players?&playerPage:&listPage;
         if(id=="next")++*p;else if(*p)--*p;return;
     }
     if(id.starts_with("select:")){command("browse",id.substr(7));return;}

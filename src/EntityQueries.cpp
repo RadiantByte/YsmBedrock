@@ -113,19 +113,22 @@ void EntityQueries::bind(MolangContext& context, EntityQueryInput const& input) 
     context.entityPosition = position;
     if (input.renderPosition && !input.renderingInInventory) {
         auto sampleTick = finite(input.positionSampleTicks.value_or(renderTick), "position_sample_ticks");
-        if (!previousRenderPosition || sampleTick < positionTick) {
-            renderDelta = {};
-            positionTickDelta = 0;
-        } else if (sampleTick > positionTick) {
-            for (std::size_t axis = 0; axis < renderDelta.size(); ++axis)
-                renderDelta[axis] = finite(position[axis] - (*previousRenderPosition)[axis], "render_position_delta");
-            positionTickDelta = finite(sampleTick - positionTick, "render_tick_delta");
-        }
-        // Repeated passes at the same owner time observe the current position
-        // but keep the delta and baseline from the accepted logical update.
-        if (!previousRenderPosition || sampleTick != positionTick) {
+        // Later render passes can use an earlier alpha within the same native
+        // simulation tick. Keep the last accepted movement for those passes.
+        bool earlierPass = input.verticalTickDisplacement && previousRenderPosition
+            && input.tick == positionOwnerTick && sampleTick < positionTick;
+        if (!earlierPass && (!previousRenderPosition || sampleTick != positionTick)) {
+            if (!previousRenderPosition || sampleTick < positionTick) {
+                renderDelta = {};
+                positionTickDelta = 0;
+            } else {
+                for (std::size_t axis = 0; axis < renderDelta.size(); ++axis)
+                    renderDelta[axis] = finite(position[axis] - (*previousRenderPosition)[axis], "render_position_delta");
+                positionTickDelta = finite(sampleTick - positionTick, "render_tick_delta");
+            }
             previousRenderPosition = position;
             positionTick = sampleTick;
+            positionOwnerTick = input.tick;
         }
     }
     context.positionDelta = input.renderPosition ? renderDelta : std::array{x, y, z};
@@ -134,7 +137,8 @@ void EntityQueries::bind(MolangContext& context, EntityQueryInput const& input) 
     auto horizontal = std::hypot(delta[0], delta[2]);
     auto trackedSpeed = tickSpan > 0 ? horizontal * 20 / tickSpan : 0;
     number("ysm.ground_speed2", input.renderPosition ? trackedSpeed : groundSpeed);
-    number("query.vertical_speed", tickSpan > 0 ? delta[1] * 20 / tickSpan : 0);
+    number("query.vertical_speed", input.verticalTickDisplacement
+        ? *input.verticalTickDisplacement * 20 : tickSpan > 0 ? delta[1] * 20 / tickSpan : 0);
     auto viewYaw = finite(input.viewYaw, "query.eye_target_y_rotation");
     double lateral = 0, forward = 0;
     if(input.playerAxes){

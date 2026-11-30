@@ -14,6 +14,7 @@
 #include "NativeBlockQueries.h"
 #include "MolangPhysics.h"
 #include "NativeRenderBindings.h"
+#include "ll/api/memory/Symbol.h"
 #include "NativeBoneVisual.h"
 #include "RenderSpace.h"
 #include "YsmUi.h"
@@ -228,6 +229,7 @@ struct AnimationState {
     std::mutex frameMutex;
     std::weak_ptr<NativeReplacedResources> seatSource;
     HandVisibilityByPass visibleHands{geometry.handDrawMasks};
+    std::atomic<int> usingHand = -1;
     std::atomic<bool> ysmLanceCharge = false;
     std::atomic<bool> worldBodyPosed = false;
     std::size_t calls = 0;
@@ -469,10 +471,22 @@ static HandInput handInput(Player const& player, bool enabled) {
     bool nativeUsing = player.getStatusFlag(ActorFlags::Usingitem);
     if ((nativeUsing || player.getItemUseDuration() > 0) && !player.mItemInUse->mItem->isNull())
         result.usingHand = player.mItemInUse->mSlot->mContainerId == ContainerID::Offhand ? 1 : 0;
-    else if (nativeUsing) {
+    else {
+        // Remote actors may have a replicated scope state without a local
+        // PlayerItemInUse stack. Prefer that state to guessing from a held bow.
+        bool mainScope = result.items[0].useAction == "spyglass";
+        bool offScope = result.items[1].useAction == "spyglass";
+        if (mainScope != offScope) {
+            using IsScoping = bool (*)(Player const*);
+            static auto const isScoping = reinterpret_cast<IsScoping>(
+                ll::memory::SymbolView("?isScoping@Player@@QEBA_NXZ").resolve(true));
+            if (isScoping && isScoping(&player)) result.usingHand = offScope ? 1 : 0;
+        }
+    }
+    if (nativeUsing && result.usingHand < 0) {
         for (int hand = 0; hand < 2; ++hand) {
             auto const& item = result.items[hand];
-            if (item.category == "bow" || item.category == "crossbow") {
+            if (item.category == "bow" || item.category == "crossbow" || item.id == "minecraft:trident") {
                 result.usingHand = hand;
                 break;
             }
@@ -512,13 +526,18 @@ static EntityQueryInput entityInput(Player const& player, float frameAlpha,
     auto partialTick = std::isfinite(frameAlpha) ? std::clamp(static_cast<double>(frameAlpha), 0.0, 1.0) : 0;
     input.renderTicks = modelTime * 20;
     input.positionSampleTicks = static_cast<double>(player.mTickCount) + partialTick;
-    auto nativePosition = player.getPosition(), interpolated = player.getInterpolatedPosition(static_cast<float>(partialTick));
-    input.renderPosition = {feet.x + (interpolated.x - nativePosition.x), feet.y + (interpolated.y - nativePosition.y),
-        feet.z + (interpolated.z - nativePosition.z)};
+    auto previous = player.getInterpolatedPosition(0.f), current = player.getInterpolatedPosition(1.f);
+    auto nativePosition = player.getPosition();
+    auto coordinate = [partialTick](float start, float end, float foot, float origin) {
+        return std::lerp(double(start), double(end), partialTick) + (double(foot) - origin);
+    };
+    input.renderPosition = {coordinate(previous.x, current.x, feet.x, nativePosition.x),
+        coordinate(previous.y, current.y, feet.y, nativePosition.y), coordinate(previous.z, current.z, feet.z, nativePosition.z)};
+    input.verticalTickDisplacement = double(current.y) - previous.y;
     auto angles = preHandAngles ? *preHandAngles : PlayerViewAngles::read(player, static_cast<float>(partialTick));
     input.yaw = angles.yaw;
     input.viewYaw = angles.viewYaw;
-    input.playerAxes = travelAxes(player, angles.viewYaw);
+    input.playerAxes = playerTravelAxes({previous.x, previous.z}, {current.x, current.z}, angles.viewYaw);
     input.setHeadAngles(angles.pitch, angles.bodyYaw, angles.headYaw);
     input.tick = player.mTickCount;
     input.uuidLeast = std::bit_cast<std::int64_t>(player.getUuid().b);
@@ -856,6 +875,7 @@ public:
         bool nativeSpearApplied = false;
         if (!firstPerson && !inventory) {
             auto const& input = data->handInput;
+            data->usingHand = input.usingHand;
             data->ysmLanceCharge = input.enabled && !input.sleeping && input.usingHand == 0
                 && input.items[0].isLance() && !nativeSpear;
         }
@@ -1646,6 +1666,9 @@ unsigned AnimationRuntime::handDrawMask(Actor const& actor, bool offhand, bool n
     if (!state || !state->active || impl->target != &actor) return 1u;
     auto inventory = HandVisibilityByPass::inventoryPass(nativeUi, UiRenderContextTracker::isActive(), state->inGame, state->remote);
     return state->visibleHands.get(inventory, offhand);
+}
+int AnimationRuntime::usingHand(Actor const& actor) const {
+    return rendersPlayer(actor) ? impl->state->usingHand.load() : -1;
 }
 bool AnimationRuntime::drivesLanceCharge(Actor const& actor) const {
     return rendersPlayer(actor) && impl->state->ysmLanceCharge.load();

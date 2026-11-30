@@ -21,6 +21,27 @@ class EntityQueryTests(unittest.TestCase):
         self.assertEqual(report['diagnostics'], [], report)
         return report['values']
 
+    def test_vertical_flight_pitch_uses_the_simulation_segment_across_render_passes(self):
+        # Duplicate heights and different render passes within one game tick.
+        frames = [{'position_sample_ticks': tick, 'render_ticks': wall,
+                   'render_position': [0, y, 0], 'vertical_tick_displacement': step}
+                  for wall, (tick, y, step) in enumerate([
+                      (20.5, 128, .375), (20.500001, 128, .375), (20.4, 128, .375),
+                      (21.5, 128.375, .375), (22.5, 128.375, 0),
+                      (23.4, 128, -.55), (23.400001, 128, -.55)])]
+        self.assertEqual(self.observe('q.vertical_speed', frames), [7.5]*4+[0, -11, -11])
+        pitch = 'q.ground_speed-(q.vertical_speed>0?3.2*q.vertical_speed+.4*q.ground_speed:1.5*q.vertical_speed+.4*q.ground_speed)'
+        for actual, expected in zip(self.observe(pitch, frames), [-24]*4+[0, 16.5, 16.5]):
+            self.assertAlmostEqual(actual, expected, places=5)
+
+    def test_earlier_pass_in_one_simulation_tick_preserves_the_accepted_pose_delta(self):
+        frames = [{'tick': owner, 'position_sample_ticks': t, 'render_position': [0, y, 0],
+                   'vertical_tick_displacement': .5}
+                  for owner, t, y in [(20, 20.1, 80), (20, 20.6, 80.25),
+                                      (20, 20.3, 80.1), (20, 20.8, 80.35), (1, 1.2, 32)]]
+        for value, expected in zip(self.observe('q.position_delta(1)', frames), [0, .25, .25, .1, 0]):
+            self.assertAlmostEqual(value, expected)
+
     def test_flight_velocity_uses_the_clock_that_interpolated_the_position(self):
         # A repeated shadow pass and uneven presentation times during vertical flight.
         frames = [{'render_ticks': wall, 'position_sample_ticks': tick,

@@ -16,6 +16,8 @@ struct EntityQueryInput {
     std::optional<std::array<double, 3>> renderPosition;
     // The simulation time used to interpolate renderPosition, in ticks.
     std::optional<double> positionSampleTicks;
+    // Displacement between the native player's two simulation poses, in blocks per tick.
+    std::optional<double> verticalTickDisplacement;
     std::optional<std::array<double, 3>> cameraPosition;
     std::array<double, 2> cameraRotation{};
     std::string hitTargetId, hitTargetType, biomeId;
@@ -62,6 +64,7 @@ class EntityQueries {
     double lastYaw = 0, yawSpeed = 0;
     std::optional<std::array<double, 3>> previousRenderPosition;
     std::array<double, 3> renderDelta{};
+    std::int64_t positionOwnerTick = 0;
     double positionTick = 0, positionTickDelta = 0;
     JavaElytraInput elytra;
 public:

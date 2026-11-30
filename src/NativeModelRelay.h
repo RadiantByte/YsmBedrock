@@ -44,6 +44,7 @@ public:
     bool needsSurfaces(Actor const& actor) const;
     bool rendersPlayer(Actor const& actor) const;
     unsigned handDrawMask(Actor const& actor, bool offhand, bool nativeUi) const;
+    int usingHand(Actor const& actor) const;
     bool drivesLanceCharge(Actor const& actor) const;
     bool drawParrot(Actor const& owner, BaseActorRenderContext& context, ActorRenderData& data,
         std::function<void()> const& draw);

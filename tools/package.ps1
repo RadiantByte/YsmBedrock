@@ -1,24 +1,33 @@
 ﻿[CmdletBinding()]
-param([string]$OutputDirectory, [string]$ReleaseDirectory, [string]$BundledModel, [switch]$MouseDiagnostics)
+param([string]$OutputDirectory, [string]$ReleaseDirectory, [string]$BundledModel, [switch]$MouseDiagnostics, [switch]$Release)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $projectRoot = Split-Path $PSScriptRoot -Parent
-if (!$OutputDirectory) { $OutputDirectory = Join-Path $projectRoot '../../exports' }
+$builtAt = Get-Date
+$dateLabel = $builtAt.ToString('yyyy-MM-dd')
+if (!$OutputDirectory) {
+    $OutputDirectory = Join-Path $projectRoot '../../exports'
+    if (!$Release) { $OutputDirectory = Join-Path $OutputDirectory ($builtAt.ToString('yyyy-MM-dd-HHmmss')) }
+}
 if (!$ReleaseDirectory) { $ReleaseDirectory = Join-Path $projectRoot 'build/windows/x64/release' }
 $output = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)).FullName
-$release = (Resolve-Path -LiteralPath $ReleaseDirectory).Path
+$binaryRoot = (Resolve-Path -LiteralPath $ReleaseDirectory).Path
 $manifest = Join-Path $projectRoot 'manifest.json'
 $version = (Get-Content -LiteralPath $manifest -Raw -Encoding utf8 | ConvertFrom-Json).version
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid release version: $version" }
-$name = "YsmBedrock-$version"
+$lipVersion = [regex]::Match([IO.File]::ReadAllText("$projectRoot/lip.toml"), '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+$buildVersion = [regex]::Match([IO.File]::ReadAllText("$projectRoot/xmake.lua"), '(?m)^set_version\("([^"]+)"\)').Groups[1].Value
+if ($version -cne $lipVersion -or $version -cne $buildVersion) { throw "Version mismatch: manifest $version, lip $lipVersion, xmake $buildVersion" }
+$label = if ($Release) { $version } else { $dateLabel }
+$name = "YsmBedrock-$label"
 $bedrockBootArchive = "$name-BedrockBoot.zip"
 $archives = @("$name.mcmod", "$name-source.zip", "$name-preview.zip", $bedrockBootArchive)
 foreach ($file in $archives) {
     if (Test-Path -LiteralPath (Join-Path $output $file)) { throw "Output already exists: $file" }
 }
 foreach ($file in @('YsmBedrock.dll', 'YsmLegacyV3.dll', 'ysm-inspect.exe')) {
-    if (!(Test-Path -LiteralPath (Join-Path $release $file) -PathType Leaf)) { throw "Missing build output: $file" }
+    if (!(Test-Path -LiteralPath (Join-Path $binaryRoot $file) -PathType Leaf)) { throw "Missing build output: $file" }
 }
 $official = Get-Content -LiteralPath "$projectRoot/licenses/wine-fox-source.json" -Raw -Encoding utf8 | ConvertFrom-Json
 if ($official.filename -cnotmatch '^ysm-wine-fox\.(zip|ysm)$' -or $official.sha256 -notmatch '^[a-f0-9]{64}$') {
@@ -62,7 +71,12 @@ try {
     foreach ($dir in @("$mod/models", $source, "$source/tests/fixtures", "$source/tools/legacy_v3_bridge")) {
         [void][IO.Directory]::CreateDirectory($dir)
     }
-    Copy-Item -LiteralPath (Join-Path $release 'YsmBedrock.dll'), (Join-Path $release 'YsmLegacyV3.dll'), $manifest -Destination $mod
+    Copy-Item -LiteralPath (Join-Path $binaryRoot 'YsmBedrock.dll'), (Join-Path $binaryRoot 'YsmLegacyV3.dll'), $manifest -Destination $mod
+    if (!$Release) {
+        $info = Get-Content -LiteralPath $manifest -Raw -Encoding utf8 | ConvertFrom-Json
+        $info.description += " [Dev $dateLabel]"
+        [IO.File]::WriteAllText("$mod/manifest.json", ($info | ConvertTo-Json))
+    }
     foreach ($dir in @('resource_packs', 'licenses')) {
         Copy-Item -LiteralPath (Join-Path $projectRoot $dir) -Destination $mod -Recurse
     }
@@ -79,7 +93,7 @@ try {
         [IO.File]::WriteAllBytes((Join-Path $mod 'mouse-diagnostics.enable'), [byte[]]@())
     }
 
-    foreach ($item in @('src','docs','packages','licenses','resource_packs','xmake.lua','manifest.json','README.md','THIRD_PARTY_NOTICES.md','.gitignore')) {
+    foreach ($item in @('src','docs','packages','licenses','resource_packs','xmake.lua','lip.toml','manifest.json','README.md','THIRD_PARTY_NOTICES.md','.gitignore')) {
         Copy-Item -LiteralPath (Join-Path $projectRoot $item) -Destination $source -Recurse -Force
     }
     foreach ($dir in @('tests','tools')) {
@@ -103,17 +117,17 @@ try {
             }
         }
     }
-    Copy-Item -LiteralPath "$projectRoot/README.md","$PSScriptRoot/ysm_relay.py","$PSScriptRoot/install.ps1","$release/ysm-inspect.exe","$release/YsmLegacyV3.dll" -Destination $bundle
+    Copy-Item -LiteralPath "$projectRoot/README.md","$PSScriptRoot/ysm_relay.py","$PSScriptRoot/install.ps1","$binaryRoot/ysm-inspect.exe","$binaryRoot/YsmLegacyV3.dll" -Destination $bundle
     @"
-YsmBedrock $version
+YsmBedrock $label (manifest $version)
 LeviLauncher: Import $name.mcmod into the appropriate instance.
 BedrockBoot: Close the game, select LeviLamina under mod management, then import $bedrockBootArchive.
 Engineering bundle: Extract it, close the game, and run .\install.ps1 -Instance 'game instance directory'.
-Requires Minecraft 1.26.60.05 and LeviLamina 26.60.7, 26.60.8 or 26.60.9 on Windows.
+Requires Minecraft 1.26.60.05 and LeviLamina 26.60.7, 26.60.8, 26.60.9 or 26.60.10 on Windows.
 Alt+Y opens the model library and Z opens the emote wheel. See README.md for room sharing and verification.
 Includes the official Wine Fox and Magical Wine Fox models. See mods/YsmBedrock/licenses for attribution, sources and licenses.
 "@ | Set-Content -LiteralPath "$bundle/安装说明.txt" -Encoding utf8
-    $checks = Join-Path $projectRoot "build/verification/release-$version"
+    $checks = Join-Path $projectRoot "build/verification/release-$label"
     foreach ($file in @('protocol.txt','native-room-integration.txt','ui-test.txt','mouse-replay.txt','native-touch.txt','relay-render.txt','packaging.txt','official-model.json','regression.txt')) {
         if (Test-Path -LiteralPath (Join-Path $checks $file)) {
             [void][IO.Directory]::CreateDirectory("$bundle/verification")

@@ -1,6 +1,7 @@
 #include "NativeRenderBindings.h"
 #include "HandSlotBinding.h"
 #include "mc/world/actor/RenderParams.h"
+#include "mc/client/renderer/actor/ActorRenderData.h"
 #include "mc/client/model/models/DataDrivenModel.h"
 #include "mc/client/model/models/DataDrivenGeometry.h"
 #include "mc/client/model/GeometryInfo.h"
@@ -48,8 +49,12 @@ static auto findHierarchy(AnimationComponent& component, SkeletalHierarchyIndex 
     auto& hierarchies = *component.mBoneOrientations;
     return std::find_if(hierarchies.begin(), hierarchies.end(), [index](auto const& h) { return h.first == index; });
 }
-HeldItemBoneScope::HeldItemBoneScope(RenderParams& params, std::string_view hand, unsigned copy) {
-    if (copy == 0 && !FirstPersonRenderScope::isActive()) return;
+bool firstPersonEquipmentPass(RenderParams const& params, bool firstPerson) {
+    return firstPerson && !(params.mActorRenderData && params.mActorRenderData->mIsInUI)
+        && params.mShadowContext != ShadowContext::ShadowOnly && params.mShadowContext != ShadowContext::PlayerShadowMapOnly;
+}
+HeldItemBoneScope::HeldItemBoneScope(RenderParams& params, std::string_view hand, unsigned copy, bool firstPerson) {
+    if (copy == 0 && !firstPerson) return;
     auto replacementName = [copy](char const* name) {
         return copy ? std::string("__ysm_") + name + std::to_string(copy) : std::string("__ysm_fp_") + name;
     };
@@ -138,27 +143,61 @@ unsigned defaultAttachableGrip(Actor const& actor, AttachableSlotIndex slot, uns
     if (!mask || (mask & 1u)) return 0;
     return 1u + static_cast<unsigned>(std::countr_zero(mask));
 }
+// Resolve the active hierarchy, since the bow changes its texture mesh
+// (including the local offset) for each draw stage.
+static std::optional<glm::mat4> rangedSpriteFromNative(DataDrivenModel const& model,
+    SkeletalHierarchyIndex hierarchy, bool bow) {
+    for (auto const& geometry : *model.mGeometries) {
+        if (!geometry || geometry->mSkeletalHierarchyIndex != hierarchy) continue;
+        auto const& info = geometry->mSourceGeometry->mGeometryInfoPtr;
+        if (!info || !info->mPtr) continue;
+        auto const& name = info->mName->getString();
+        if (!(bow ? name.starts_with("geometry.bow_") : name.starts_with("geometry.crossbow_"))) continue;
+        auto const& source = *info->mPtr;
+        auto node = source.mNodes->find("rightitem");
+        if (node == source.mNodes->end() || node->second.mTextureMeshes->size() != 1
+            || !node->second.mBoxes->empty()) continue;
+        auto const& mesh = node->second.mTextureMeshes->front();
+        auto vec = [](Vec3 const& v) { return glm::vec3(v.x,v.y,v.z); };
+        auto const& dim = *source.mTextureDimensions;
+        auto scale = vec(*mesh.mScale);
+        if (dim.x <= 0 || dim.y <= 0 || scale.x == 0 || scale.y == 0 || scale.z == 0) continue;
+        auto basis = nativeSpriteBasis(vec(*mesh.mPosition), vec(*mesh.mRotation), scale,
+            vec(*mesh.mLocalPivot), {dim.x, dim.y});
+        return glm::affineInverse(basis);
+    }
+    return {};
+}
 void bindAttachableParent(RenderParams& params, AttachableSlotIndex slot, ItemStack const& item, Actor const& actor,
-    unsigned primaryCopy) {
+    unsigned primaryCopy, bool firstPerson) {
     auto* active = drawingGrip && drawingGrip->actor == &actor && drawingGrip->slot == slot ? drawingGrip : nullptr;
     auto copy = active ? active->copy : primaryCopy;
     bool hand = slot == AttachableSlotIndex::CarriedItem || slot == AttachableSlotIndex::OffhandItem;
     bool elytra = (slot == AttachableSlotIndex::Torso || slot == AttachableSlotIndex::Body)
-        && !FirstPersonRenderScope::isActive() && item.mItem && item.mItem->mFullName->getString() == "minecraft:elytra";
+        && !firstPerson && item.mItem && item.mItem->mFullName->getString() == "minecraft:elytra";
     if (!hand && !elytra) return;
     auto* component = params.mRootAnimationComponent ? params.mRootAnimationComponent : params.mAnimationComponent;
     auto index = static_cast<std::size_t>(slot);
     if (!component || index >= component->mChildAnimationComponents->size()) return;
     auto child = (*component->mChildAnimationComponents)[index].mChildAnimationComponent;
     if (!child) return;
-    bool vanillaLance = false;
-    if (active && active->lanceCharge) {
+    auto usesGeometry = [&](std::string_view id) {
         auto model = child->mRenderParams->mModel.lock();
-        vanillaLance = model && std::ranges::any_of(*model->mGeometries, [](auto const& geometry) {
+        return model && std::ranges::any_of(*model->mGeometries, [&](auto const& geometry) {
             return geometry && geometry->mSourceGeometry->mGeometryInfoPtr
-                && geometry->mSourceGeometry->mGeometryInfoPtr->mName->getString() == "geometry.spear";
+                && geometry->mSourceGeometry->mGeometryInfoPtr->mName->getString() == id;
         });
-    }
+    };
+    std::string_view handItem;
+    if (!firstPerson && hand && item.mItem) handItem = item.mItem->mFullName->getString();
+    bool bow = handItem == "minecraft:bow";
+    auto rangedModel = (bow || handItem == "minecraft:crossbow") ? child->mRenderParams->mModel.lock() : nullptr;
+    bool spyglass = handItem == "minecraft:spyglass"
+        && usesGeometry("geometry.spyglass");
+    bool trident = handItem == "minecraft:trident"
+        && usesGeometry("geometry.trident");
+    bool shield = handItem == "minecraft:shield" && usesGeometry("geometry.shield");
+    bool vanillaLance = active && active->lanceCharge && usesGeometry("geometry.spear");
     for (auto const& [parentHierarchy, bones] : *component->mBoneOrientations) {
         if (!std::any_of(bones.begin(), bones.end(), [](auto const& bone) {
             return bone.mName->getString().starts_with("__ysm_body_");
@@ -166,14 +205,21 @@ void bindAttachableParent(RenderParams& params, AttachableSlotIndex slot, ItemSt
         for (auto& [hierarchy, attached] : *child->mBoneOrientations) for (auto& bone : attached) {
             auto name = bone.mName->getString();
             bool expression = bone.mBoneBindingMethod == BoneBindingMethod::BindingExpression;
+            bool shieldRoot = shield && expression && name == "shield";
+            bool poleRoot = trident && expression && name == "pole";
+            bool scopeRoot = spyglass && expression && name == "spyglass"
+                && bone.mBoneBindingExpression->getExpressionString() == "q.item_slot_to_bone_name(q.main_hand_item_use_duration > 0.0f ? 'head' : 'main_hand')";
+            auto sprite = rangedModel && name == "rightitem"
+                ? rangedSpriteFromNative(*rangedModel, hierarchy, bow) : std::nullopt;
             if (hand && expression) {
-                if (!usesEquipmentSlotBone(bone.mBoneBindingExpression->getExpressionString())) continue;
+                if (!scopeRoot && !usesEquipmentSlotBone(bone.mBoneBindingExpression->getExpressionString())) continue;
                 name = slot == AttachableSlotIndex::OffhandItem ? "leftitem" : "rightitem";
             } else {
                 if (elytra ? name != "body" : name != "rightitem" && name != "leftitem") continue;
                 if (bone.mBoneBindingMethod != BoneBindingMethod::MatchingParentBoneName && !(elytra && expression)) continue;
             }
-            auto target = elytra ? "__ysm_elytra" : FirstPersonRenderScope::isActive() ? "__ysm_fp_" + name : name;
+            if (sprite && slot == AttachableSlotIndex::OffhandItem) name = "leftitem";
+            auto target = elytra ? "__ysm_elytra" : firstPerson ? "__ysm_fp_" + name : name;
             if (copy && name == (slot == AttachableSlotIndex::OffhandItem ? "leftitem" : "rightitem"))
                 target = "__ysm_" + name + std::to_string(copy);
             auto found = std::find_if(bones.begin(), bones.end(), [&](auto const& entry) { return entry.mName->getString() == target; });
@@ -181,7 +227,23 @@ void bindAttachableParent(RenderParams& params, AttachableSlotIndex slot, ItemSt
             // Native attachables bind directly to parent bone matrices; the
             // query cache is independent of this parent skeleton binding.
             auto targetIndex = static_cast<int>(found - bones.begin());
-            if (hand && expression) {
+            if (scopeRoot || poleRoot || shieldRoot || sprite) {
+                auto const& channels = bone.mTransform->mData;
+                auto vector = [](Vec3 const& v) { return glm::vec3(v.x, v.y, v.z); };
+                auto const& grip = *found->mMatrix->_m;
+                auto position = vector(*channels[0]), rotation = vector(*channels[1]), scale = vector(*channels[2]);
+                bool left = slot == AttachableSlotIndex::OffhandItem;
+                std::optional<glm::mat4> parent;
+                if (sprite) parent = slotParentForPose(rangedSpriteAtGrip(grip, bow, left) * *sprite, position, rotation, scale);
+                else if (scopeRoot) parent = spyglassSlotParent(grip, position, rotation, scale);
+                else {
+                    bool usingItem = usingEquipmentSlot(actor, slot, params);
+                    auto itemPose = poleRoot ? tridentAtGrip(grip, left, usingItem) : shieldAtGrip(grip, left, usingItem);
+                    parent = slotParentForPose(itemPose, position, rotation, scale);
+                }
+                if (!parent) continue;
+                *bone.mMatrix->_m = *parent;
+            } else if (hand && expression) {
                 auto const& channels = bone.mTransform->mData;
                 auto zero = [](Vec3 const& v) { return v.x == 0 && v.y == 0 && v.z == 0; };
                 auto const& pre = bone.mLocalPreTransformMatrix;
@@ -219,7 +281,7 @@ void bindAttachableParent(RenderParams& params, AttachableSlotIndex slot, ItemSt
     }
 }
 void drawAtAttachableGrip(RenderParams& params, AttachableSlotIndex slot, ItemStack const& item, Actor const& actor,
-    unsigned copy, bool lanceCharge, std::function<void()> const& draw) {
+    unsigned copy, bool firstPerson, bool lanceCharge, std::function<void()> const& draw) {
     // Keep the chosen grip and roll through nested native setup as well as
     // mesh submission. Native render passes can rebuild the child matrix.
     struct Restore {
@@ -228,7 +290,7 @@ void drawAtAttachableGrip(RenderParams& params, AttachableSlotIndex slot, ItemSt
     } restore{drawingGrip};
     AttachableDraw pass{&actor, slot, copy, lanceCharge, {}};
     drawingGrip = &pass;
-    bindAttachableParent(params, slot, item, actor);
+    bindAttachableParent(params, slot, item, actor, copy, firstPerson);
     draw();
 }
 static void prepareParts(RenderController& controller, std::map<std::string, std::string> const& armParts) {

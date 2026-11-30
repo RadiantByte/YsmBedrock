@@ -10,6 +10,75 @@ from test_import import EXE, SAMPLE
 
 
 class ClientGeometryTests(unittest.TestCase):
+    def test_default_item_renderer_uses_tool_mace_and_cube_display(self):
+        identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]
+        ids = ['minecraft:diamond_sword', 'minecraft:mace', 'minecraft:stone',
+               'minecraft:trident', 'other:diamond_sword', 'minecraft:wooden_spear']
+        cases = [dict(target=identity, ordinary=name, block=name == 'minecraft:stone') for name in ids]
+        poses = json.loads(subprocess.check_output([str(EXE), '--hand-slot-bindings', json.dumps(cases)]))
+        self.assertEqual(poses[3:], [None]*3)
+        for pose, centre, expected, length in zip(poses, ((8,.5,8),(8,.5,8),(0,0,0)),
+                ((0,.5,-5.6),(0,0,-5.6),(0,1,-4.1)), (.85,1,6)):
+            for axis in range(3):
+                actual = sum(pose[4*c+axis]*v for c,v in enumerate([*centre,1]))
+                self.assertAlmostEqual(actual, expected[axis], places=4)
+            self.assertAlmostEqual(sum(pose[i]**2 for i in range(3))**.5, length, places=4)
+
+    def test_ranged_texels_land_at_java_display_coordinates(self):
+        identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]
+        # Native texel centre, one texel right, and one texel up, measured
+        # from the voxel vertices. Pulling changes the bow mesh offset.
+        samples = [
+            (False, [0,-5,-3], [90,0,-49], [0,0,0],
+             [[-.7892,-16.2861,-2.5],[-.1331,-17.0408,-2.5],[-.0345,-15.6300,-2.5]],
+             [[-2,4,-1.7],[-2.45,3.2206,-1.7],[-2.7794,4.45,-1.7]]),
+            (True, [2.01,1,-1], [0,-135,90], [6,0,6],
+             [[1.51,-1.8284,-1],[1.51,-2.5355,-.2929],[1.51,-1.1213,-.2929]],
+             [[1,-1.5,.4],[1.1197,-2.1876,-.1682],[1.1005,-.92,-.2808]]),
+        ]
+        cases = [dict(target=identity, bow=bow, sprite=dict(position=p, rotation=r, pivot=v,
+                      scale=[1,1,1], dimensions=[16,16])) for bow,p,r,v,_,_ in samples]
+        poses = json.loads(subprocess.check_output([str(EXE), '--hand-slot-bindings', json.dumps(cases)]))
+        for pose, (_,_,_,_,native,java) in zip(poses, samples):
+            for pos, expected in zip(native, java):
+                for axis in range(3):
+                    result = sum(pose[4*c+axis]*v for c,v in enumerate([*pos,1]))
+                    self.assertAlmostEqual(result, expected[axis], places=3)
+
+    def test_trident_tips_match_java_held_and_throwing_transforms(self):
+        identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]
+        cases = [dict(target=identity, trident=using, left=left)
+                 for left in (False, True) for using in (False, True)]
+        poses = json.loads(subprocess.check_output([str(EXE), '--hand-slot-bindings', json.dumps(cases)]))
+        # Java 1.21.1 builtin renderer. Positions in locator pixels after
+        # the YSM hand layer; each pair is the central tine and the tail.
+        for pose, (tip, tail) in zip(poses, (
+            ((-.071797, .071797, -14.6), (-.071797, .071797, 16.4)),
+            ((0, 0, 11.4), (0, 0, -19.6)),
+            ((.071797, -.071797, -14.6), (.071797, -.071797, 16.4)),
+            ((0, 0, 11.4), (0, 0, -19.6)),
+        )):
+            for y, wanted in ((-4, tip), (27, tail)):
+                for axis in range(3):
+                    self.assertAlmostEqual(pose[12 + axis] + y * pose[4 + axis], wanted[axis], places=4)
+
+    def test_spyglass_parent_cancels_native_held_and_scoped_root(self):
+        grip = [1,0,0,0, 0,1,0,0, 0,0,1,0, 2,3,4,1]
+        # Captured after native setup, in bone-local space, for held and raised.
+        positions = ([1,-2,0], [-1,3,-3])
+        cases = [dict(target=grip, spyglass_channels=dict(position=p, rotation=[0,-90,0], scale=s))
+                 for p,s in [(positions[0],[1,1,1]), (positions[1],[1,1,1]), (positions[1],[0,0,0])]]
+        held, scoped, hidden = json.loads(subprocess.check_output([str(EXE),'--hand-slot-bindings',json.dumps(cases)]))
+        self.assertIsNone(hidden)
+        for parent, (px,py,pz) in zip((held,scoped), positions):
+            # Transform the centres of the glass and eyepiece through the
+            # native animated root, then check their Java locator positions.
+            for x, java_z in [(-11.1,-5.1),(0,6)]:
+                native = [px-1,-py-1,pz+x,1]
+                point = [sum(parent[4*c+r]*native[c] for c in range(4)) for r in range(3)]
+                for actual, expected in zip(point, (2,4,4+java_z)):
+                    self.assertAlmostEqual(actual, expected, places=4)
+
     def test_slot_expression_follows_hand_and_preserves_child_animation(self):
         # Column-major, as supplied by the Bedrock renderer. The new grip
         # turns 90 degrees around Z. The item has a two-unit local X offset.
@@ -122,6 +191,20 @@ class ClientGeometryTests(unittest.TestCase):
         with zipfile.ZipFile(SAMPLE) as archive:
             (directory / 'texture.png').write_bytes(archive.read('Sahngshan_huiliyi/textures/default.png'))
         return directory
+
+    def test_boundary_point_faces_select_the_edge_texel_and_keep_authored_rectangles(self):
+        faces = {'south': {'uv': [256, 0], 'uv_size': [0, 0]},
+                 'north': {'uv': [161, 50], 'uv_size': [45, 45]},
+                 'east': {'uv': [14, 15], 'uv_size': [0, 0]},
+                 'west': {'uv': [256, 0], 'uv_size': [-2, 4]}}
+        bones = [{'name': 'Magic', 'cubes': [{'origin': [0, 0, 0], 'size': [1, 1, 0], 'uv': faces}]}]
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.fixture(directory, [], body_bones=bones)
+            png = (path / 'texture.png').read_bytes()
+            width, height = (int.from_bytes(png[n:n+4], 'big') for n in (16, 20))
+            native = self.inspect(path)['geometry']['minecraft:geometry'][0]['bones']
+            cube = next(b for b in native if b.get('cubes'))['cubes'][0]
+            self.assertEqual(cube['uv'], {**faces, 'south': {'uv': [256-128/width, 128/height], 'uv_size': [0, 0]}})
 
     def test_player_and_projectile_split_only_closed_cubes_with_signed_extent(self):
         faces = {key: {'uv': [0, 0], 'uv_size': [1, 1]} for key in ('east', 'west', 'north', 'south', 'up', 'down')}

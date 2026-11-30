@@ -216,6 +216,19 @@ class UiTests(unittest.TestCase):
                 self.assertEqual(len(result),2*min(fps,60))
         self.assertEqual(run('--portrait-cadence',dict(times=[0,.001,2,2.001,2.016,2.017])),[0,2,2.017])
 
+    def test_single_wheel_page_preserves_the_open_decoration_editor(self):
+        data = dict(width=952, height=568, descriptor={'properties': {
+            'extra_animation': {'extra': '#face'}, 'extra_animation_buttons': [
+                {'id': 'face', 'name': 'Face', 'config_forms': [
+                    {'type': 'checkbox', 'title': 'Ribbon', 'value': 'v.roaming.ribbon'}]}]}})
+        events = [dict(op='open', wheel=True), dict(op='key', key=49)]
+        for x in [890, 625]:
+            events.extend([dict(op='mouse', button=1, value=1, x=x, y=73),
+                           dict(op='mouse', button=1, value=0, x=x, y=73)])
+        for frame in self.session(events, **data)[1:]:
+            self.assertIn('Ribbon', [t['text'] for t in frame['text']])
+            self.assertEqual(frame['wheel_page'], 0)
+
     def test_ninth_wheel_entry_and_empty_slots(self):
         descriptor = {'properties': {'extra_animation': {f'dance{i}': str(i) for i in range(9)}}}
         frames = self.session([dict(op='open', wheel=True), dict(op='key', key=34),
@@ -334,6 +347,27 @@ class UiTests(unittest.TestCase):
         frame = self.session(events, **data)[-1]
         self.assertEqual(frame['commands'], [dict(kind='form', key='appearance/0', value=1, label=-1, generation=1)])
 
+    def test_checkbox_pages_do_not_repeat_and_keep_author_routes(self):
+        forms = [dict(type='checkbox', title=f'配件{i}', description=f'说明{i}', value=f'v.c{i}') for i in range(9)]
+        forms += [dict(type='range', title='大小', value='v.size'),
+                  dict(type='checkbox', title='末项', value='v.last')]
+        data = dict(descriptor={'properties': {'extra_animation': {'extra': '#appearance'},
+                    'extra_animation_buttons': [dict(id='appearance', config_forms=forms)]}})
+        events = [dict(op='open', wheel=True), dict(op='key', key=49)]
+        for n, expected in enumerate([range(4), range(4,8), [8], [], []], 1):
+            frame = self.session(events, **data)[-1]
+            labels = {t['text'] for t in frame['text']}
+            self.assertIn(f'{n} / 5', labels)
+            self.assertEqual(labels & {f'配件{i}' for i in range(9)}, {f'配件{i}' for i in expected})
+            if n == 2:
+                selected = self.session(self.click(events, '配件6', **data), **data)[-1]
+                self.assertEqual(selected['commands'][0]['key'], 'appearance/6')
+                self.assertIn('说明6', {t['text'] for t in selected['text']})
+            if n < 5:
+                events = self.click(events, '下一页', **data)
+        back = self.session(self.click(events, '上一页', **data), **data)[-1]
+        self.assertIn('大小', {t['text'] for t in back['text']})
+
     def test_open_model_menu_locks_movement_but_unlocked_wheel_does_not(self):
         self.assertTrue(self.session([dict(op='open')])[-1]['blocks_movement'])
         self.assertFalse(self.session([dict(op='open', wheel=True)])[-1]['blocks_movement'])
@@ -370,6 +404,16 @@ class UiTests(unittest.TestCase):
             dict(type='radio', value='', labels={'A': 'v.roaming.counter=v.roaming.counter+1;'})]}]}}
         frames = run('--ui-bindings', dict(descriptor=descriptor, events=[dict(op='action', route='commands/0', label=0)]))
         self.assertEqual(frames[0]['roaming']['counter'], 1)
+
+    def test_radio_with_constant_or_computed_value_only_executes_label(self):
+        forms = [dict(type='radio', value=value, labels={'切换': 'v.roaming.face=2;'}) for value in ('0', 'v.roaming.face+1')]
+        descriptor = {'properties': {'extra_animation_buttons': [dict(id='face', config_forms=forms)]}}
+        frames = run('--ui-bindings', dict(descriptor=descriptor, events=[
+            dict(op='observe'), dict(op='action', route='face/0', label=0),
+            dict(op='action', route='face/1', value=42)]))
+        self.assertEqual(frames[1]['values'], {'face/0': 0, 'face/1': 3})
+        self.assertEqual(frames[1]['roaming'], {'face': 2})
+        self.assertFalse(frames[2]['changed'])
 
     def test_observation_cannot_increment_live_variables(self):
         descriptor = {'properties': {'extra_animation_buttons': [{'id': 'commands', 'config_forms': [

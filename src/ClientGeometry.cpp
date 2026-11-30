@@ -56,6 +56,33 @@ bool signedClosedCube(Json const& cube, double boneInflate) {
     }
     return true;
 }
+static void stabilizeEdgePointUvs(Json& geometry, ModelTexture const& texture) {
+    if (!texture.uv || !texture.uv->width || !texture.uv->height) return;
+    auto const& desc = geometry.at("description");
+    std::array dimensions{geometryTextureDimension(desc, "texture_width"), geometryTextureDimension(desc, "texture_height")};
+    std::array pixels{texture.uv->width, texture.uv->height};
+    for (auto& bone : geometry.at("bones")) {
+        auto cubes = bone.find("cubes");
+        if (cubes == bone.end()) continue;
+        for (auto& cube : *cubes) {
+            auto faces = cube.find("uv");
+            if (faces == cube.end() || !faces->is_object()) continue;
+            for (auto& face : *faces) {
+                auto pos = face.find("uv"), size = face.find("uv_size");
+                if (pos == face.end() || !pos->is_array() || pos->size() != 2 ||
+                    size == face.end() || !size->is_array() || size->size() != 2 || (*size)[0] != 0 || (*size)[1] != 0) continue;
+                // At an atlas edge a constant UV can wrap or filter across to the
+                // opposite texel. Address the boundary texel by its center.
+                for (int axis = 0; axis < 2; ++axis) {
+                    auto& uv = (*pos)[axis];
+                    double halfTexel = dimensions[axis] / (2.0 * pixels[axis]);
+                    if (uv == 0) uv = halfTexel;
+                    else if (uv == dimensions[axis]) uv = dimensions[axis] - halfTexel;
+                }
+            }
+        }
+    }
+}
 static void isolateSignedCubes(ClientGeometry& result) {
     auto& bones = result.document.at("minecraft:geometry").at(0).at("bones");
     Json leaves = Json::array();
@@ -270,6 +297,7 @@ ClientGeometry ClientGeometry::build(ModelPack const& pack) {
             bones.push_back(std::move(bone));
         }
     }
+    stabilizeEdgePointUvs(geometry, pack.currentTexture());
     if (pack.boneTransparency) isolateOpacityParts(result);
     isolateSignedCubes(result);
     // Even a pack without a first-person arm can use the native third-person
@@ -310,6 +338,7 @@ ClientGeometry ClientGeometry::buildTarget(ReplacedModelTarget const& target) {
         if (!description.contains(key) || description.at(key) == 0) description[key] = 64;
     // Replaced entities own their authored origins and dimensions. Player arm,
     // head, equipment and model-size carriers must not enter this geometry.
+    stabilizeEdgePointUvs(geometry, target.texture);
     if (target.boneTransparency) isolateOpacityParts(result);
     isolateSignedCubes(result);
     return result;

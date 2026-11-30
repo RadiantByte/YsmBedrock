@@ -229,25 +229,41 @@ UiScene YsmUi::buildScene(float width,float height, float hotbarTop) {
             }
             p.box({sx,145,sw,240},white,8);
             if (!forms.empty()) {
-                formPage%=forms.size();
-                auto route=formButton+"/"+std::to_string(formPage);
-                auto const& form=forms[formPage];
-                auto base="properties.extra_animation_buttons."+formButton+".config_forms."+std::to_string(formPage);
+                std::vector<std::size_t> starts;
+                for (std::size_t start=0; start<forms.size();) {
+                    starts.push_back(start);
+                    auto end=start+1;
+                    if (str(forms[start],"type")=="checkbox")
+                        while (end<forms.size() && end-start<4 && str(forms[end],"type")=="checkbox") ++end;
+                    start=end;
+                }
+                formPage%=starts.size();
+                auto first=starts[formPage];
+                auto end=formPage+1<starts.size() ? starts[formPage+1] : forms.size();
+                auto route=formButton+"/"+std::to_string(first);
+                auto const& form=forms[first];
+                auto base="properties.extra_animation_buttons."+formButton+".config_forms."+std::to_string(first);
                 auto type=str(form,"type");
                 auto value=data.values.value(route,0.);
-                p.text(sx+10,157,sw-20,fit(local(base+".title",str(form,"title")),sw-20,1.18f),ink,1.18f);
-                auto desc=wrap(local(base+".description",str(form,"description")),sw-20,.88f);
+                auto detail=first;
+                if (type=="checkbox") for (auto i=first;i<end;++i) {
+                    UiRect row{sx+7,212+static_cast<float>(i-first)*32,sw-14,29};
+                    if (row.contains(mx,my)) { detail=i; break; }
+                    if (focusId=="value:"+formButton+"/"+std::to_string(i)+":toggle") detail=i;
+                }
+                auto detailKey="properties.extra_animation_buttons."+formButton+".config_forms."+std::to_string(detail);
+                p.text(sx+10,157,sw-20,fit(local(detailKey+".title",str(forms[detail],"title")),sw-20,1.18f),ink,1.18f);
+                auto desc=wrap(local(detailKey+".description",str(forms[detail],"description")),sw-20,.88f);
                  
                 auto descTop=type=="range" ? 310.f : 179.f;
                 auto maxLines=type=="range" ? 5u : 2u;
                 for(std::size_t n=0;n<std::min<std::size_t>(maxLines,desc.size());++n)
                     p.text(sx+10,descTop+n*13,sw-20,desc[n],muted,.88f);
                 if (type=="checkbox") {
-                    for(std::size_t i=formPage;i<std::min(forms.size(),formPage+4);++i) {
-                        if(str(forms[i],"type")!="checkbox")break;
+                    for(std::size_t i=first;i<end;++i) {
                         auto key=formButton+"/"+std::to_string(i);
                         bool on=data.values.value(key,0.)!=0;
-                        float y=212+static_cast<float>(i-formPage)*32;
+                        float y=212+static_cast<float>(i-first)*32;
                         auto label=local("properties.extra_animation_buttons."+formButton+".config_forms."+std::to_string(i)+".title",str(forms[i],"title"));
                         p.box({sx+7,y,sw-14,29},soft,6);
                         p.text(sx+15,y+9,sw-92,fit(label,sw-92),ink,1);
@@ -280,10 +296,10 @@ UiScene YsmUi::buildScene(float width,float height, float hotbarTop) {
                         control({sx+sw-48,338,39,23},"›","radio_next");
                     }
                 }
-                if(forms.size()>1){
-                    control({sx,390,90,30},tr("上一项", "Previous"),"prev");
-                    p.text(sx+96,400,sw-192,std::to_string(formPage+1)+" / "+std::to_string(forms.size()),muted,.95f,true);
-                    control({sx+sw-90,390,90,30},tr("下一项", "Next"),"next");
+                if(starts.size()>1){
+                    control({sx,390,90,30},tr("上一页", "Previous"),"prev");
+                    p.text(sx+96,400,sw-192,std::to_string(formPage+1)+" / "+std::to_string(starts.size()),muted,.95f,true);
+                    control({sx+sw-90,390,90,30},tr("下一页", "Next"),"next");
                 }
             } else p.text(sx+12,163,sw-24,tr("作者未提供设置项", "No settings provided by the author"),muted,1);
         } else {

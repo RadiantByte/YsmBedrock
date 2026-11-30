@@ -1,10 +1,21 @@
-﻿param([Parameter(Mandatory=$true)][string]$ArtifactDirectory)
+﻿param([Parameter(Mandatory=$true)][string]$ArtifactDirectory, [string]$PackageName)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $repo=Split-Path $PSScriptRoot -Parent
 $version=(Get-Content -LiteralPath "$repo/manifest.json" -Raw -Encoding utf8 | ConvertFrom-Json).version
-$base=Join-Path (Resolve-Path -LiteralPath $ArtifactDirectory).Path "YsmBedrock-$version"
+$artifactRoot=(Resolve-Path -LiteralPath $ArtifactDirectory).Path
+if (!$PackageName) {
+    $packages=@(Get-ChildItem -LiteralPath $artifactRoot -Filter 'YsmBedrock-*.mcmod' -File)
+    if ($packages.Count -ne 1) { throw 'Specify -PackageName when the folder does not contain exactly one YsmBedrock .mcmod' }
+    $PackageName=$packages[0].BaseName
+}
+$base=Join-Path $artifactRoot $PackageName
 function Check([bool]$ok,[string]$message){if(!$ok){throw $message}}
+$clientDependency = [regex]::Match([IO.File]::ReadAllText("$repo/lip.toml"), '(?m)^"github\.com/LiteLDev/LeviLamina"\s*=\s*"(\d+\.\d+\.\d+)"')
+Check $clientDependency.Success 'Missing pinned LeviLamina client dependency in lip.toml'
+$loaderVersion = $clientDependency.Groups[1].Value
+$buildPin = 'add_requires("levilamina {0}",' -f $loaderVersion
+Check ([IO.File]::ReadAllText("$repo/xmake.lua").Contains($buildPin)) 'Build and installer dependencies disagree'
 function Entries([string]$path){
     $archive=[IO.Compression.ZipFile]::OpenRead($path)
     try {foreach($entry in $archive.Entries){$entry.FullName}} finally {$archive.Dispose()}
@@ -25,6 +36,7 @@ function Check-Model([string]$path,[string]$entryName,[string]$expected){
     } finally {$outer.Dispose()}
 }
 $mod=@(Entries "$base.mcmod")
+Check ('YsmAttachableProbe.dll' -cnotin $mod) 'In-game SDK probe was bundled as a player dependency'
 $bootArchive="$base-BedrockBoot.zip"
 $bootEntries=@(Entries $bootArchive)
 Check ($bootEntries.Count -eq $mod.Count) 'BedrockBoot payload size differs from mcmod entry count'
@@ -42,9 +54,9 @@ foreach ($sample in @($official,$magical)) {
     Check-Model "$base.mcmod" "models/$($sample.filename)" $sample.sha256
     Check-Model $bootArchive "YsmBedrock/models/$($sample.filename)" $sample.sha256
     Check-Model "$base-source.zip" "assets/$($sample.filename)" $sample.sha256
-    Check-Model "$base-preview.zip" "YsmBedrock-$version-preview/mods/YsmBedrock/models/$($sample.filename)" $sample.sha256
+    Check-Model "$base-preview.zip" "$PackageName-preview/mods/YsmBedrock/models/$($sample.filename)" $sample.sha256
 }
-foreach($file in @('.gitignore','README.md','THIRD_PARTY_NOTICES.md','licenses/YSM-Apache-2.0.txt','xmake.lua','src/Mod.cpp','tools/install.ps1','tools/legacy_v3_bridge/CMakeLists.txt','tests/fixtures/SignedFaceLab.zip')){
+foreach($file in @('.gitignore','README.md','THIRD_PARTY_NOTICES.md','licenses/YSM-Apache-2.0.txt','xmake.lua','lip.toml','src/Mod.cpp','tools/install.ps1','tools/legacy_v3_bridge/CMakeLists.txt','tests/native_attachable_probe.cpp','tests/fixtures/SignedFaceLab.zip')){
     Check ($file -cin $src) "Missing source entry $file"
 }
 Check (!($src -match '(^|/)(\.git|build|vendor|logs|models|room-cache|room-share|__pycache__)/|\.(ysm|exe|dll|log|pdb|pyc)$|(^|/)(ysm|bedrock-live|room-sync)\.json$')) 'Source archive contains runtime or personal data'
@@ -58,6 +70,12 @@ try {
     Check ($folders.Count -eq 1 -and $folders[0].Name -ceq 'YsmBedrock') 'Incorrect BedrockBoot mod folder'
     $info=Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $folders[0].FullName 'manifest.json') | ConvertFrom-Json
     Check ($info.name -ceq 'YsmBedrock' -and $info.version -ceq $version -and $info.platform -ceq 'client') 'BedrockBoot discovery metadata mismatch'
+    if ($PackageName -match '^YsmBedrock-(\d{4}-\d{2}-\d{2})$') {
+        Check ($info.description.EndsWith("[Dev $($Matches[1])]")) 'Missing development date in the packaged manifest'
+    }
+    if ($PackageName -ceq "YsmBedrock-$version") {
+        Check (!$info.description.Contains('[Dev ')) 'Release carries a development label'
+    }
     Check (Test-Path -LiteralPath (Join-Path $folders[0].FullName $info.entry) -PathType Leaf) 'BedrockBoot entry DLL missing'
     Write-Output "PASS isolated BedrockBoot extraction and mod discovery: $($info.name) $($info.version), $($info.entry)."
     $instance=Join-Path $temp 'test instance'
@@ -65,7 +83,13 @@ try {
     foreach($dir in @('.levilauncher','mods/LeviLamina')){[void][IO.Directory]::CreateDirectory((Join-Path $instance $dir))}
     [IO.File]::WriteAllBytes("$instance/Minecraft.Windows.exe",[byte[]]@())
     [IO.File]::WriteAllText("$instance/.levilauncher/instance.json",'{"gameVersion":"1.26.60.05"}')
-    [IO.File]::WriteAllText("$instance/mods/LeviLamina/manifest.json",'{"version":"26.60.9"}')
+    $loaderManifest = "$instance/mods/LeviLamina/manifest.json"
+    [IO.File]::WriteAllText($loaderManifest,'{"version":"26.61.0"}')
+    $rejected = $false
+    try { & "$repo/tools/install.ps1" -Instance $instance -Package "$base-preview.zip" }
+    catch { $rejected = $_.Exception.Message -like 'Requires Minecraft*' }
+    Check ($rejected -and !(Test-Path -LiteralPath $modDir)) 'Unsupported loader was accepted or changed the instance'
+    [IO.File]::WriteAllText($loaderManifest,(@{version=$loaderVersion} | ConvertTo-Json -Compress))
     & "$repo/tools/install.ps1" -Instance $instance -Package "$base-preview.zip"
     Check (Test-Path -LiteralPath "$modDir/target-render-probe.enable" -PathType Leaf) 'Fresh install lost render flag'
     $mouseDiagnostics = 'mouse-diagnostics.enable' -cin $mod
@@ -81,12 +105,13 @@ try {
         [IO.File]::WriteAllText($path,$value)
     }
     [IO.File]::WriteAllText("$modDir/target-render-probe.enable",$value)
+    [IO.File]::WriteAllText($loaderManifest,'{"version":"26.60.9"}')
     & "$repo/tools/install.ps1" -Instance $instance -Package "$base-preview.zip"
     Check ([IO.File]::ReadAllText("$modDir/target-render-probe.enable") -ceq $value) 'Update overwrote existing render flag'
     [IO.File]::Delete("$modDir/target-render-probe.enable")
     $expanded=Join-Path $temp expanded
     [IO.Compression.ZipFile]::ExtractToDirectory("$base-preview.zip",$expanded)
-    $bundle=Join-Path $expanded "YsmBedrock-$version-preview"
+    $bundle=Join-Path $expanded "$PackageName-preview"
     [IO.File]::WriteAllText("$modDir/YsmBedrock.dll",'old binary')
     if ($mouseDiagnostics) { [IO.File]::Delete("$modDir/mouse-diagnostics.enable") }
     & "$bundle/install.ps1" -Instance $instance
